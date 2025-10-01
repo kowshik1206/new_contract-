@@ -1,0 +1,656 @@
+module srujan_addr::main1 {
+    use std::string::{String, utf8};
+    use std::signer;
+    use std::vector;
+    use aptos_std::table::{Table, new, add, borrow, contains};
+    use std::option;
+    use std::table::{ Self};
+    
+
+    struct UserDetails has key, copy {
+        name: String,
+        mail: String,
+        bio: String,
+        role: String,
+    }
+
+    const EUSER_ALREADY_EXISTS: u64 = 0;
+    const EGLOBAL_INDEX_NOT_INITIALIZED: u64 = 1;
+
+    public entry fun store_user_details(
+        user: &signer,
+        name: String,
+        mail: String,
+        bio: String,
+        role: String
+    ) {
+        let user_address = signer::address_of(user);
+        if (exists<UserDetails>(user_address)) {
+            abort EUSER_ALREADY_EXISTS;
+        };
+        let new_user = UserDetails {
+            name,
+            mail,
+            bio,
+            role,
+        };
+        move_to(user, new_user);
+    }
+
+    public fun get_stored_user_details(user: &signer): UserDetails acquires UserDetails {
+        *borrow_global<UserDetails>(signer::address_of(user))
+    }
+
+    struct PostTask has key, store, copy, drop {
+        user: address,
+        project_title: String,
+        project_description: String,
+        project_budget: String,
+        duration: String,
+        required_skills: String,
+        project_id: u64,
+        status: String,
+    }
+
+    struct PostStorage has key {
+        counter: u64,
+        posts: Table<u64, PostTask>,
+        task_ids: vector<u64>,
+    }
+
+    struct GlobalTaskIndex has key {
+        user_addresses: vector<address>,
+    }
+
+    const GLOBAL_INDEX_ADDR: address = @0x0534974b683d97d797e8b12f2875036a4de6a6a26272d1dac4657c49eaf42bff;
+
+    public entry fun initialize_global_index(account: &signer) {
+        let addr = signer::address_of(account);
+        assert!(addr == GLOBAL_INDEX_ADDR, EGLOBAL_INDEX_NOT_INITIALIZED);
+        
+        if (!exists<GlobalTaskIndex>(addr)) {
+            move_to(account, GlobalTaskIndex {
+                user_addresses: vector::empty<address>(),
+            });
+        };
+    }
+
+    // public entry fun init_storage(account: &signer) acquires GlobalTaskIndex {
+    //     let addr = signer::address_of(account);
+
+    //     assert!(exists<GlobalTaskIndex>(GLOBAL_INDEX_ADDR), EGLOBAL_INDEX_NOT_INITIALIZED);
+
+    //     let global_ref = borrow_global_mut<GlobalTaskIndex>(GLOBAL_INDEX_ADDR);
+    //     let len = vector::length(&global_ref.user_addresses);
+    //     let found = false;
+    //     let i = 0;
+    //     while (i < len) {
+    //         if (*vector::borrow(&global_ref.user_addresses, i) == addr) {
+    //             found = true;
+    //             break;
+    //         };
+    //         i = i + 1;
+    //     };
+    //     if (!found) {
+    //         vector::push_back(&mut global_ref.user_addresses, addr);
+    //     };
+
+    //     if (!exists<PostStorage>(addr)) {
+    //         move_to(account, PostStorage {
+    //             counter: 0,
+    //             posts: new<u64, PostTask>(),
+    //             task_ids: vector::empty<u64>(),
+    //         });
+    //     };
+    // }
+
+
+public entry fun init_storage(account: &signer) acquires GlobalTaskIndex {
+    let addr = signer::address_of(account);
+
+    // Lazy initialization of GlobalTaskIndex
+    if (!exists<GlobalTaskIndex>(GLOBAL_INDEX_ADDR)) {
+        // Only initialize if the caller is GLOBAL_INDEX_ADDR (for safety)
+        if (addr == GLOBAL_INDEX_ADDR) {
+            move_to(account, GlobalTaskIndex {
+                user_addresses: vector::empty<address>(),
+            });
+        } else {
+            abort EGLOBAL_INDEX_NOT_INITIALIZED;
+        };
+    };
+
+    let global_ref = borrow_global_mut<GlobalTaskIndex>(GLOBAL_INDEX_ADDR);
+    let len = vector::length(&global_ref.user_addresses);
+    let found = false;
+    let i = 0;
+    while (i < len) {
+        if (*vector::borrow(&global_ref.user_addresses, i) == addr) {
+            found = true;
+            break;
+        };
+        i = i + 1;
+    };
+    if (!found) {
+        vector::push_back(&mut global_ref.user_addresses, addr);
+    };
+
+    if (!exists<PostStorage>(addr)) {
+        move_to(account, PostStorage {
+            counter: 0,
+            posts: new<u64, PostTask>(),
+            task_ids: vector::empty<u64>(),
+        });
+    };
+}
+
+
+
+public entry fun post_task_fun(
+    account: &signer,
+    project_title: String,
+    project_description: String,
+    project_budget: String,
+    duration: String,
+    required_skills: String
+) acquires PostStorage, GlobalTaskIndex {
+    let addr = signer::address_of(account);
+    
+    init_storage(account);
+    
+    let storage = borrow_global_mut<PostStorage>(addr);
+    let initial_status = utf8(b"Open");
+    let post_id = storage.counter;
+
+    let task = PostTask {
+        user: addr,
+        project_title,
+        project_description,
+        project_budget,
+        duration,
+        required_skills,
+        project_id: post_id,
+        status: initial_status,
+    };
+
+    add(&mut storage.posts, post_id, task);
+    vector::push_back(&mut storage.task_ids, post_id);
+    storage.counter = post_id + 1;
+}
+
+
+    #[view]
+    public fun get_all_tasks_by_address(addr: address): vector<PostTask> acquires PostStorage {
+        let result = vector::empty<PostTask>();
+        if (!exists<PostStorage>(addr)) {
+            return result;
+        };
+
+        let storage = borrow_global<PostStorage>(addr);
+        let ids = &storage.task_ids;
+        let len = vector::length(ids);
+        let i = 0;
+        while (i < len) {
+            let id = *vector::borrow(ids, i);
+            let task = *borrow(&storage.posts, id);
+            vector::push_back(&mut result, task);
+            i = i + 1;
+        };
+
+        result
+    }
+
+    #[view]
+    public fun get_all_tasks_global(): vector<PostTask> 
+    acquires GlobalTaskIndex, PostStorage {
+        let result = vector::empty<PostTask>();
+
+        if (!exists<GlobalTaskIndex>(GLOBAL_INDEX_ADDR)) {
+            return result;
+        };
+
+        let index = borrow_global<GlobalTaskIndex>(GLOBAL_INDEX_ADDR);
+        let users = &index.user_addresses;
+        let user_count = vector::length(users);
+        let i = 0;
+
+        while (i < user_count) {
+            let user_addr = *vector::borrow(users, i);
+            if (exists<PostStorage>(user_addr)) {
+                let storage = borrow_global<PostStorage>(user_addr);
+                let task_ids = &storage.task_ids;
+                let task_count = vector::length(task_ids);
+                let j = 0;
+
+                while (j < task_count) {
+                    let task_id = *vector::borrow(task_ids, j);
+                    let task = borrow(&storage.posts, task_id);
+                    vector::push_back(&mut result, *task);
+                    j = j + 1;
+                };
+            };
+            i = i + 1;
+        };
+
+        result
+    }
+
+    #[view]
+    public fun get_all_users_with_tasks(): vector<address> 
+    acquires GlobalTaskIndex {
+        if (!exists<GlobalTaskIndex>(GLOBAL_INDEX_ADDR)) {
+            return vector::empty<address>();
+        };
+        *&borrow_global<GlobalTaskIndex>(GLOBAL_INDEX_ADDR).user_addresses
+    }
+
+    #[view]
+    public fun debug_global_state(): (bool, u64, u64) acquires GlobalTaskIndex ,PostStorage {
+        let global_exists = exists<GlobalTaskIndex>(GLOBAL_INDEX_ADDR);
+        let user_count = if (global_exists) {
+            vector::length(&borrow_global<GlobalTaskIndex>(GLOBAL_INDEX_ADDR).user_addresses)
+        } else { 0 };
+        let total_tasks = vector::length(&get_all_tasks_global());
+        (global_exists, user_count, total_tasks)
+    }
+
+#[view]
+public fun get_task_by_id(id: u64): option::Option<PostTask> 
+acquires GlobalTaskIndex, PostStorage {
+    if (!exists<GlobalTaskIndex>(GLOBAL_INDEX_ADDR)) {
+        return option::none<PostTask>();
+    };
+
+    let index = borrow_global<GlobalTaskIndex>(GLOBAL_INDEX_ADDR);
+    let users = &index.user_addresses;
+    let user_count = vector::length(users);
+    let i = 0;
+
+    while (i < user_count) {
+        let user_addr = *vector::borrow(users, i);
+        if (exists<PostStorage>(user_addr)) {
+            let storage = borrow_global<PostStorage>(user_addr);
+            if (contains(&storage.posts, id)) {
+                let task = *borrow(&storage.posts, id);
+                return option::some(task);
+            };
+        };
+        i = i + 1;
+    };
+
+    option::none<PostTask>()
+}
+
+struct Developer_submissions has key, copy, drop, store {
+    submitted_by: address,
+    id: u64,
+    submission_data: String,
+    submitted_at_time: String,
+}
+
+
+    struct Developer_submissions_storage has key {
+        submissions: Table<u64, Developer_submissions>,
+        submission_ids: vector<u64>,
+    }
+    
+    const DEVELOPER_SUBMISSIONS_ADDR: address = @0x0534974b683d97d797e8b12f2875036a4de6a6a26272d1dac4657c49eaf42bff;
+    const ADEVELOPER_SUBMISSIONS_NOT_INITIALIZED: u64 = 1;
+
+    public entry fun initialize_developer_submissions(account: &signer) {
+        let addr = signer::address_of(account);
+        assert!(addr == DEVELOPER_SUBMISSIONS_ADDR, ADEVELOPER_SUBMISSIONS_NOT_INITIALIZED);
+        
+        if (!exists<Developer_submissions_storage>(addr)) {
+            move_to(account, Developer_submissions_storage {
+                submissions: new<u64, Developer_submissions>(),
+                submission_ids: vector::empty<u64>(),
+            });
+        };
+    }
+
+
+    public entry fun init_submission_storage(account: &signer) acquires GlobalTaskIndex {
+        let addr = signer::address_of(account);
+
+        assert!(exists<GlobalTaskIndex>(GLOBAL_INDEX_ADDR), ADEVELOPER_SUBMISSIONS_NOT_INITIALIZED);
+
+        let global_ref = borrow_global_mut<GlobalTaskIndex>(GLOBAL_INDEX_ADDR);
+        let len = vector::length(&global_ref.user_addresses);
+        let found = false;
+        let i = 0;
+        while (i < len) {
+            if (*vector::borrow(&global_ref.user_addresses, i) == addr) {
+                found = true;
+                break;
+            };
+            i = i + 1;
+        };
+        if (!found) {
+            vector::push_back(&mut global_ref.user_addresses, addr);
+        };
+
+        if (!exists<Developer_submissions_storage>(addr)) {
+            move_to(account, Developer_submissions_storage {
+                submissions: new<u64, Developer_submissions>(),
+                submission_ids: vector::empty<u64>(),
+            });
+        };
+    }
+
+public entry fun store_developer_submissions(
+    account: &signer,
+    id: u64,
+    submission_data: String,
+    submitted_at_time: String,
+) acquires Developer_submissions_storage, GlobalTaskIndex {
+    let addr = signer::address_of(account);
+    init_submission_storage(account);
+    
+    let storage = borrow_global_mut<Developer_submissions_storage>(addr);
+    
+    let details = Developer_submissions {
+        submitted_by: addr,
+        id,
+        submission_data,
+        submitted_at_time
+    };
+    
+    add(&mut storage.submissions, id, details);
+    vector::push_back(&mut storage.submission_ids, id);
+}
+
+#[view]
+public fun get_submissions_by_id(target_id: u64): vector<Developer_submissions>
+acquires GlobalTaskIndex, Developer_submissions_storage {
+    let result = vector::empty<Developer_submissions>();
+
+    if (!exists<GlobalTaskIndex>(GLOBAL_INDEX_ADDR)) {
+        return result;
+    };
+
+    let index = borrow_global<GlobalTaskIndex>(GLOBAL_INDEX_ADDR);
+    let users = &index.user_addresses;
+    let user_count = vector::length(users);
+    let i = 0;
+
+    while (i < user_count) {
+        let user_addr = *vector::borrow(users, i);
+        if (exists<Developer_submissions_storage>(user_addr)) {
+            let storage = borrow_global<Developer_submissions_storage>(user_addr);
+            if (contains(&storage.submissions, target_id)) {
+                let submission = *borrow(&storage.submissions, target_id);
+                vector::push_back(&mut result, submission);
+            };
+        };
+        i = i + 1;
+    };
+
+    result
+}
+
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+// struct TaskCompletionInfo has key, store, copy, drop {
+//     developer: address,
+//     task_id: u64,
+//     submission_details: String,
+//     amount: String,
+//     rating: String,
+//     transaction_hash: String
+// }
+
+// struct TaskCompletionStorage has key {
+//     completions: Table<u64, TaskCompletionInfo>,
+//     task_ids: vector<u64>,
+// }
+
+// const COMPLETION_STORAGE_ADDR: address = @0x0534974b683d97d797e8b12f2875036a4de6a6a26272d1dac4657c49eaf42bff;
+
+// public entry fun initialize_completion_storage(account: &signer)
+// acquires TaskCompletionStorage {
+//     let addr = signer::address_of(account);
+
+//     if (!exists<TaskCompletionStorage>(COMPLETION_STORAGE_ADDR)) {
+//         move_to(account, TaskCompletionStorage {
+//             completions: table::new<u64, TaskCompletionInfo>(),
+//             task_ids: vector::empty<u64>(),
+//         });
+//     };
+
+//     let _completion_storage = borrow_global_mut<TaskCompletionStorage>(COMPLETION_STORAGE_ADDR);
+// }
+
+
+
+// public entry fun end_task(
+//     account: &signer,
+//     task_id: u64,
+//     developer: address,
+//     submission_details: String,
+//     amount: String,
+//     rating: String,
+//     transaction_hash: String
+// ) acquires GlobalTaskIndex, PostStorage, TaskCompletionStorage {
+//     let caller = signer::address_of(account);
+
+//     // Ensure GlobalTaskIndex exists
+//     assert!(exists<GlobalTaskIndex>(GLOBAL_INDEX_ADDR), EGLOBAL_INDEX_NOT_INITIALIZED);
+//     let global_ref = borrow_global<GlobalTaskIndex>(GLOBAL_INDEX_ADDR);
+//     let user_addresses = &global_ref.user_addresses;
+//     let user_count = vector::length(user_addresses);
+
+//     let i = 0;
+//     while (i < user_count) {
+//         let user_addr = *vector::borrow(user_addresses, i);
+
+//         if (exists<PostStorage>(user_addr)) {
+//             let storage = borrow_global_mut<PostStorage>(user_addr);
+
+//             if (contains(&storage.posts, task_id)) {
+//                 let task = *borrow(&storage.posts, task_id);
+
+//                 assert!(task.user == caller, 1001);
+
+//                 if (task.status == utf8(b"Open")) {
+//                     task.status = utf8(b"Closed");
+//                     add(&mut storage.posts, task_id, task);
+//                 };
+
+//                 let completion_info = TaskCompletionInfo {
+//                     developer,
+//                     task_id,
+//                     submission_details,
+//                     amount,
+//                     rating,
+//                     transaction_hash,
+//                 };
+
+//                 // Initialize completion storage if not already
+//                 if (!exists<TaskCompletionStorage>(caller)) {
+//                     move_to(account, TaskCompletionStorage {
+//                         completions: new<u64, TaskCompletionInfo>(),
+//                         task_ids: vector::empty<u64>(),
+//                     });
+//                 };
+
+//                 let completion_storage = borrow_global_mut<TaskCompletionStorage>(caller);
+//                 table::add(&mut completion_storage.completions, task_id, completion_info);
+//                 vector::push_back(&mut completion_storage.task_ids, task_id);
+
+//                 return;
+//             };
+//         };
+
+//         i = i + 1;
+//     };
+// }
+
+
+  struct TaskCompletionInfo has key, store, copy, drop {
+        developer: address,
+        task_id: u64,
+        submission_details: String,
+        amount: String,
+        rating: String,
+        transaction_hash: String,
+    }
+
+    struct TaskCompletionStorage has key {
+        completions: Table<u64, TaskCompletionInfo>,
+        task_ids: vector<u64>,
+    }
+
+    const COMPLETION_STORAGE_ADDR: address = @0x0534974b683d97d797e8b12f2875036a4de6a6a26272d1dac4657c49eaf42bff;
+
+    const GLOBAL_ADDR: address = @0x0534974b683d97d797e8b12f2875036a4de6a6a26272d1dac4657c49eaf42bff;
+    const EGLOBAL_INDEX_NOT_INITIALIZEDd: u64 = 9001;
+
+    struct Post_submission has key, store, copy, drop {
+        user: address,
+        project_title: String,
+        project_description: String,
+        project_budget: String,
+        duration: String,
+        required_skills: String,
+        project_id: u64,
+        status: String,
+    }
+
+    struct PostStorages has key {
+        counter: u64,
+        posts: Table<u64, Post_submission>,
+        task_ids: vector<u64>,
+    }
+
+    struct GlobalTaskIndexs has key {
+        user_addresses: vector<address>,
+    }
+
+    /// Initializes global task completion storage
+    public entry fun initialize_completion_storage(account: &signer) {
+
+        let addr = signer::address_of(account);
+        assert!(addr == COMPLETION_STORAGE_ADDR, 7001);
+
+        if (!exists<TaskCompletionStorage>(COMPLETION_STORAGE_ADDR)) {
+            move_to(account, TaskCompletionStorage {
+                completions: table::new<u64, TaskCompletionInfo>(),
+                task_ids: vector::empty<u64>(),
+            });
+        };
+    }
+
+    // public entry fun end_task(
+    //     account: &signer,
+    //     task_id: u64,
+    //     developer: address,
+    //     submission_details: String,
+    //     amount: String,
+    //     rating: String,
+    //     transaction_hash: String
+    // ) acquires GlobalTaskIndex, PostStorages, TaskCompletionStorage {
+    //     let caller = signer::address_of(account);
+
+    //     // Ensure global index exists
+    //     assert!(exists<GlobalTaskIndex>(GLOBAL_ADDR), EGLOBAL_INDEX_NOT_INITIALIZEDd);
+    //     let global_ref = borrow_global<GlobalTaskIndex>(GLOBAL_ADDR);
+    //     let user_addresses = &global_ref.user_addresses;
+    //     let user_count = vector::length(user_addresses);
+
+    //     let i = 0;
+    //     while (i < user_count) {
+    //         let user_addr = *vector::borrow(user_addresses, i);
+
+    //         if (exists<PostStorages>(user_addr)) {
+    //             let storage = borrow_global_mut<PostStorages>(user_addr);
+
+    //             if (contains(&storage.posts, task_id)) {
+    //                 let task = *borrow(&storage.posts, task_id);
+
+    //                 // assert!(task.user == caller, 1001);
+
+    //                 if (task.status == utf8(b"Open")) {
+    //                     task.status = utf8(b"Closed");
+    //                     add(&mut storage.posts, task_id, task);
+    //                 };
+
+    //                 let completion_info = TaskCompletionInfo {
+    //                     developer,
+    //                     task_id,
+    //                     submission_details,
+    //                     amount,
+    //                     rating,
+    //                     transaction_hash,
+    //                 };
+
+    //                 // Store globally in fixed address
+    //                 assert!(exists<TaskCompletionStorage>(COMPLETION_STORAGE_ADDR), 9002);
+    //                 let completion_storage = borrow_global_mut<TaskCompletionStorage>(COMPLETION_STORAGE_ADDR);
+    //                 table::add(&mut completion_storage.completions, task_id, completion_info);
+    //                 vector::push_back(&mut completion_storage.task_ids, task_id);
+
+    //                 return;
+    //             };
+    //         };
+    //         i = i + 1;
+    //     };
+    // }
+
+
+ public entry fun end_task(
+    account: &signer,
+    task_id: u64,
+    developer: address,
+    submission_details: String,
+    amount: String,
+    rating: String,
+    transaction_hash: String
+) acquires GlobalTaskIndex, PostStorages, TaskCompletionStorage {
+    let caller = signer::address_of(account);
+
+    // Ensure global index exists
+    assert!(exists<GlobalTaskIndex>(GLOBAL_ADDR), EGLOBAL_INDEX_NOT_INITIALIZEDd);
+    let global_ref = borrow_global<GlobalTaskIndex>(GLOBAL_ADDR);
+    let user_addresses = &global_ref.user_addresses;
+    let user_count = vector::length(user_addresses);
+
+    let i = 0;
+    while (i < user_count) {
+        let user_addr = *vector::borrow(user_addresses, i);
+
+        if (exists<PostStorages>(user_addr)) {
+            let storage = borrow_global_mut<PostStorages>(user_addr);
+
+            if (table::contains(&storage.posts, task_id)) {
+                let task = table::borrow_mut(&mut storage.posts, task_id);
+
+                // Optional: Uncomment if you want to ensure only task creator can end the task
+                // assert!(task.user == caller, 1001);
+
+                if (task.status == utf8(b"Open")) {
+                    task.status = utf8(b"Closed");
+                };
+
+                let completion_info = TaskCompletionInfo {
+                    developer,
+                    task_id,
+                    submission_details,
+                    amount,
+                    rating,
+                    transaction_hash,
+                };
+
+                // Store globally in fixed address
+                assert!(exists<TaskCompletionStorage>(COMPLETION_STORAGE_ADDR), 9002);
+                let completion_storage = borrow_global_mut<TaskCompletionStorage>(COMPLETION_STORAGE_ADDR);
+                table::add(&mut completion_storage.completions, task_id, completion_info);
+                vector::push_back(&mut completion_storage.task_ids, task_id);
+
+                return;
+            };
+        };
+        i = i + 1;
+    };
+}
+}
